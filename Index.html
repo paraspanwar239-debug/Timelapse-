@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Night Timelapse</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: #eee; font-family: system-ui, sans-serif; text-align: center; }
+  #wrap { max-width: 480px; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 20px; margin: 8px 0; }
+  #view { position: relative; width: 100%; background: #111; border-radius: 12px; overflow: hidden; }
+  video, canvas { width: 100%; display: block; }
+  canvas#out { display: none; }
+  .row { margin: 14px 0; text-align: left; }
+  label { display: block; font-size: 14px; margin-bottom: 4px; }
+  input[type=range] { width: 100%; }
+  button { width: 100%; padding: 14px; margin: 6px 0; font-size: 17px; border: 0; border-radius: 10px; background: #2d6cdf; color: #fff; }
+  button:disabled { background: #444; }
+  button.stop { background: #d33; }
+  #status { font-size: 14px; margin: 8px 0; color: #9cf; }
+  #result { display: none; }
+  a.dl { display: block; padding: 14px; margin: 6px 0; background: #1b9e4b; color: #fff; border-radius: 10px; text-decoration: none; font-size: 17px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>🌙 Night Timelapse</h1>
+
+  <div id="view">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="out"></canvas>
+  </div>
+
+  <div id="status">Tap Start Camera</div>
+
+  <div class="row">
+    <label>Seconds between frames: <b id="intVal">2</b></label>
+    <input type="range" id="interval" min="1" max="30" step="1" value="2">
+  </div>
+  <div class="row">
+    <label>Night boost (brightness): <b id="boostVal">2.5</b>x</label>
+    <input type="range" id="boost" min="1" max="5" step="0.1" value="2.5">
+  </div>
+  <div class="row">
+    <label>Output video speed (frames per second): <b id="fpsVal">10</b></label>
+    <input type="range" id="fps" min="2" max="30" step="1" value="10">
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="nightOn" checked> Night mode ON</label>
+  </div>
+
+  <button id="startCam">Start Camera</button>
+  <button id="rec" disabled>Start Timelapse</button>
+  <button id="stop" class="stop" disabled>Stop and Make Video</button>
+
+  <div id="result">
+    <video id="play" controls playsinline></video>
+    <a id="dl" class="dl" download="night-timelapse.webm">Download Video</a>
+  </div>
+</div>
+
+<script>
+const cam = document.getElementById('cam');
+const out = document.getElementById('out');
+const ctx = out.getContext('2d');
+const statusEl = document.getElementById('status');
+const startCam = document.getElementById('startCam');
+const recBtn = document.getElementById('rec');
+const stopBtn = document.getElementById('stop');
+const intervalEl = document.getElementById('interval');
+const boostEl = document.getElementById('boost');
+const fpsEl = document.getElementById('fps');
+const nightOn = document.getElementById('nightOn');
+const resultBox = document.getElementById('result');
+const play = document.getElementById('play');
+const dl = document.getElementById('dl');
+
+let stream = null;
+let frames = [];
+let timer = null;
+
+function bind(el, labelId) {
+  const lab = document.getElementById(labelId);
+  el.addEventListener('input', () => lab.textContent = el.value);
+}
+bind(intervalEl, 'intVal');
+bind(boostEl, 'boostVal');
+bind(fpsEl, 'fpsVal');
+
+startCam.onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    cam.srcObject = stream;
+    await cam.play();
+
+    // Try to help the camera in the dark: longer exposure, higher ISO, auto low light
+    const track = stream.getVideoTracks()[0];
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    const adv = {};
+    if (caps.exposureMode && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+    if (caps.exposureCompensation) adv.exposureCompensation = caps.exposureCompensation.max;
+    if (caps.iso) adv.iso = caps.iso.max;
+    if (Object.keys(adv).length) {
+      try { await track.applyConstraints({ advanced: [adv] }); } catch (e) {}
+    }
+
+    statusEl.textContent = 'Camera ready. Tap Start Timelapse.';
+    recBtn.disabled = false;
+    startCam.disabled = true;
+  } catch (e) {
+    statusEl.textContent = 'Camera error: ' + e.message;
+  }
+};
+
+function nightFrame() {
+  out.width = cam.videoWidth;
+  out.height = cam.videoHeight;
+  if (nightOn.checked) {
+    const b = parseFloat(boostEl.value);
+    // brighten and lift the shadows a little
+    ctx.filter = 'brightness(' + b + ') contrast(1.1) saturate(1.15)';
+  } else {
+    ctx.filter = 'none';
+  }
+  ctx.drawImage(cam, 0, 0, out.width, out.height);
+  ctx.filter = 'none';
+}
+
+function grab() {
+  nightFrame();
+  frames.push(ctx.getImageData(0, 0, out.width, out.height));
+  statusEl.textContent = 'Recording... frames: ' + frames.length;
+}
+
+recBtn.onclick = () => {
+  frames = [];
+  resultBox.style.display = 'none';
+  grab();
+  timer = setInterval(grab, parseInt(intervalEl.value) * 1000);
+  recBtn.disabled = true;
+  stopBtn.disabled = false;
+  intervalEl.disabled = true;
+};
+
+stopBtn.onclick = async () => {
+  clearInterval(timer);
+  stopBtn.disabled = true;
+  intervalEl.disabled = false;
+  if (frames.length < 2) {
+    statusEl.textContent = 'Too few frames. Try again and wait a bit longer.';
+    recBtn.disabled = false;
+    return;
+  }
+  statusEl.textContent = 'Making video from ' + frames.length + ' frames...';
+  await makeVideo();
+  recBtn.disabled = false;
+};
+
+async function makeVideo() {
+  const fps = parseInt(fpsEl.value);
+  const w = frames[0].width, h = frames[0].height;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const cx = c.getContext('2d');
+
+  const cs = c.captureStream(fps);
+  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9'
+             : MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : 'video/mp4';
+  const rec = new MediaRecorder(cs, { mimeType: mime, videoBitsPerSecond: 4000000 });
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  const done = new Promise(r => rec.onstop = r);
+  rec.start();
+
+  const gap = 1000 / fps;
+  for (let i = 0; i < frames.length; i++) {
+    cx.putImageData(frames[i], 0, 0);
+    await new Promise(r => setTimeout(r, gap));
+  }
+  rec.stop();
+  await done;
+
+  const blob = new Blob(chunks, { type: mime });
+  const url = URL.createObjectURL(blob);
+  play.src = url;
+  dl.href = url;
+  dl.download = mime.includes('mp4') ? 'night-timelapse.mp4' : 'night-timelapse.webm';
+  resultBox.style.display = 'block';
+  statusEl.textContent = 'Done! Your timelapse is ready.';
+}
+</script>
+</body>
+</html>
